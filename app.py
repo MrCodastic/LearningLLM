@@ -1,80 +1,63 @@
-import streamlit as st
+
+import gradio as gr
 import torch
-# --- CRITICAL FIX: Import the model and functions from your gpt.py file ---
-from gpt import GPTLanguageModel, decode, encode
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
-# --- Load the Model ---
-@st.cache_resource
-def load_model():
-    # We force CPU for the web app to save money/memory
-    device = 'cpu' 
+# Paths
+model_path = "./model" 
+
+print(f"Loading model from {model_path}...")
+
+try:
+    # --- THE FIX ---
+    # 1. Try to load the standard GPT-2 tokenizer from Hugging Face directly
+    # This solves the "vocab_file is None" error because it downloads the missing files.
+    print("Loading standard GPT-2 tokenizer...")
+    tokenizer = AutoTokenizer.from_pretrained("gpt2")
     
-    # Initialize the architecture
-    # (This works because GPTLanguageModel is now imported from gpt.py)
-    model = GPTLanguageModel()
+    # 2. Load YOUR custom model weights
+    print("Loading your custom model weights...")
+    model = AutoModelForCausalLM.from_pretrained(model_path)
     
-    # Load the trained weights
-    # map_location='cpu' ensures it loads even if you trained on GPU
-    try:
-        model.load_state_dict(torch.load('gpt_model.pth', map_location=device))
-    except FileNotFoundError:
-        st.error("Could not find gpt_model.pth. Did you train the model?")
-        return None
-    except Exception as e:
-        st.error(f"Error loading model: {e}")
-        return None
-        
-    model.to(device)
-    model.eval() # Turn off Dropout (Verification Mode)
-    return model
-
-# --- The Web Interface ---
-st.title("🧠 My Custom GPT")
-st.write("I built this LLM from scratch. Talk to it!")
-
-# Initialize chat history
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-
-# Display chat messages from history on app rerun
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-
-# React to user input
-if prompt := st.chat_input("What is on your mind?"):
-    # 1. Display user message
-    with st.chat_message("user"):
-        st.markdown(prompt)
-    st.session_state.messages.append({"role": "user", "content": prompt})
-
-    # 2. Generate Response
-    model = load_model()
+    # Ensure the model knows the pad token (GPT-2 doesn't have one by default)
+    tokenizer.pad_token = tokenizer.eos_token
+    model.config.pad_token_id = tokenizer.eos_token_id
     
-    if model:
-        # Context formatting
-        context_text = f"\nUser: {prompt}\nAI:" 
-        
-        # We must wrap the encode in a list [ ] to make it a batch
-        context = torch.tensor([encode(context_text)], dtype=torch.long)
-        
-        # Generate
-        with st.chat_message("assistant"):
-            message_placeholder = st.empty()
-            with st.spinner("Thinking..."):
-                # Generate 100 new tokens
-                generated_idx = model.generate(context, max_new_tokens=100)
-                
-                # Decode only the NEW tokens
-                full_response = decode(generated_idx[0].tolist())
-                
-                # Extract the AI part (remove the User prompt from the start)
-                # We simply take everything after the "AI:" prompt
-                if "AI:" in full_response:
-                    ai_response = full_response.split("AI:")[-1]
-                else:
-                    ai_response = full_response
-            
-            message_placeholder.markdown(ai_response)
-        
-        st.session_state.messages.append({"role": "assistant", "content": ai_response})
+    print("✅ Model and Tokenizer loaded successfully!")
+
+except Exception as e:
+    print(f"❌ Error loading model: {e}")
+    raise e
+
+def generate_text(prompt, max_length=100, temperature=0.7):
+    # Prepare input
+    inputs = tokenizer(prompt, return_tensors="pt")
+    
+    # Generate
+    with torch.no_grad():
+        output_sequences = model.generate(
+            input_ids=inputs["input_ids"],
+            max_length=max_length,
+            temperature=temperature,
+            do_sample=True,
+            pad_token_id=tokenizer.eos_token_id
+        )
+    
+    # Decode output
+    generated_text = tokenizer.decode(output_sequences[0], skip_special_tokens=True)
+    return generated_text
+
+# Create Interface
+demo = gr.Interface(
+    fn=generate_text,
+    inputs=[
+        gr.Textbox(label="Enter your prompt", placeholder="To be, or not to be..."),
+        gr.Slider(minimum=10, maximum=200, value=50, label="Max Length"),
+        gr.Slider(minimum=0.1, maximum=1.0, value=0.7, label="Temperature (Creativity)")
+    ],
+    outputs="text",
+    title="My Shakespearean GPT",
+    description="Enter a prompt and let the model complete it in Shakespearean style."
+)
+
+demo.launch()
