@@ -1,30 +1,32 @@
 import streamlit as st
 import torch
-import torch.nn as nn
-from torch.nn import functional as F
-# Import your model definition explicitly or copy the class here
-# For this example, assume you paste the GPTLanguageModel class and dependencies here
-# (Paste the Head, MultiHeadAttention, FeedForward, Block, and GPTLanguageModel classes from Phase 3 here)
+# --- CRITICAL FIX: Import the model and functions from your gpt.py file ---
+from gpt import GPTLanguageModel, decode, encode
 
 # --- Load the Model ---
-@st.cache_resource # This keeps the model in memory so it doesn't reload on every click
+@st.cache_resource
 def load_model():
-    device = 'cpu' # Run on CPU for the web app (cheaper/easier deployment)
+    # We force CPU for the web app to save money/memory
+    device = 'cpu' 
+    
+    # Initialize the architecture
+    # (This works because GPTLanguageModel is now imported from gpt.py)
     model = GPTLanguageModel()
+    
     # Load the trained weights
-    model.load_state_dict(torch.load('gpt_model.pth', map_location=device))
+    # map_location='cpu' ensures it loads even if you trained on GPU
+    try:
+        model.load_state_dict(torch.load('gpt_model.pth', map_location=device))
+    except FileNotFoundError:
+        st.error("Could not find gpt_model.pth. Did you train the model?")
+        return None
+    except Exception as e:
+        st.error(f"Error loading model: {e}")
+        return None
+        
     model.to(device)
-    model.eval() # Set to evaluation mode
+    model.eval() # Turn off Dropout (Verification Mode)
     return model
-
-# --- Helper Functions ---
-def decode(l):
-    # Recreate your simple decoder here (or load pickle file of mappings)
-    # For now, we assume standard ASCII for simplicity if you didn't save mappings
-    return ''.join([chr(i) for i in l])
-
-def encode(s):
-    return [ord(c) for c in s] # Simple ASCII encoding for demo
 
 # --- The Web Interface ---
 st.title("🧠 My Custom GPT")
@@ -49,23 +51,30 @@ if prompt := st.chat_input("What is on your mind?"):
     # 2. Generate Response
     model = load_model()
     
-    # Context formatting: Make it look like a script to the model
-    # "User: Hello\nAI:"
-    context_text = f"User: {prompt}\nAI:" 
-    context = torch.tensor([encode(context_text)], dtype=torch.long)
-    
-    # Generate
-    with st.chat_message("assistant"):
-        message_placeholder = st.empty()
-        # We generate 100 new tokens
-        generated_idx = model.generate(context, max_new_tokens=100)
-        # Decode only the NEW tokens (exclude the input context)
-        full_response = decode(generated_idx[0].tolist())
-        # Strip the input prompt from the output to show only the AI's reply
-        ai_response = full_response[len(context_text):]
+    if model:
+        # Context formatting
+        context_text = f"\nUser: {prompt}\nAI:" 
         
-        message_placeholder.markdown(ai_response)
-    
-    st.session_state.messages.append({"role": "assistant", "content": ai_response})
-
-    
+        # We must wrap the encode in a list [ ] to make it a batch
+        context = torch.tensor([encode(context_text)], dtype=torch.long)
+        
+        # Generate
+        with st.chat_message("assistant"):
+            message_placeholder = st.empty()
+            with st.spinner("Thinking..."):
+                # Generate 100 new tokens
+                generated_idx = model.generate(context, max_new_tokens=100)
+                
+                # Decode only the NEW tokens
+                full_response = decode(generated_idx[0].tolist())
+                
+                # Extract the AI part (remove the User prompt from the start)
+                # We simply take everything after the "AI:" prompt
+                if "AI:" in full_response:
+                    ai_response = full_response.split("AI:")[-1]
+                else:
+                    ai_response = full_response
+            
+            message_placeholder.markdown(ai_response)
+        
+        st.session_state.messages.append({"role": "assistant", "content": ai_response})
